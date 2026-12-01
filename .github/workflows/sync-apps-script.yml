@@ -1,0 +1,42 @@
+name: Sync Apps Script
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: apps-script-sandbox
+  cancel-in-progress: false
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate source
+        run: |
+          node --check < src/Code.gs
+          node -e "JSON.parse(require('fs').readFileSync('src/appsscript.json','utf8'))"
+      - name: Install clasp
+        run: npm install -g @google/clasp@3
+      - name: Configure clasp
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+          CLASP_JSON: ${{ secrets.CLASP_JSON }}
+        run: |
+          set -eu
+          umask 077
+          test -n "$CLASPRC_JSON"
+          test -n "$CLASP_JSON"
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+          printf '%s' "$CLASP_JSON" > .clasp.json
+          node -e "const c=JSON.parse(require('fs').readFileSync('.clasp.json','utf8')); if(!c.scriptId || c.scriptId==='REPLACE_WITH_SCRIPT_ID' || c.rootDir!=='src') process.exit(1)"
+      - name: Sync source
+        run: |
+          clasp show-file-status
+          clasp push --force
+      - name: Remove temporary credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json" .clasp.json

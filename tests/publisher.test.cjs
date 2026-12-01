@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 
 const source = fs.readFileSync(path.join(__dirname, '../src/Code.gs'), 'utf8');
+const exampleProperties = require('../script-properties.example.json');
 const headers = ['id','post_text','source_url','status','created_at','approved_at','scheduled_at','published_at','telegram_message_id','error','approved_text'];
 const approved = (overrides = {}) => {
   const row = ['post-1','Example post','','APPROVED','2025-01-01','2025-01-01T00:00:00Z','','','','','Example post'];
@@ -16,7 +17,7 @@ function fixture(input, { outcome = 'success', locked = false, properties = {}, 
   const calls = [];
   const triggers = [];
   const opened = [];
-  const config = {TELEGRAM_BOT_TOKEN:'fake-token', TELEGRAM_CHAT_ID:'-1001234567890', SPREADSHEET_ID:'fake-sheet', PUBLISHING_ENABLED:'true', ...properties};
+  const config = {...exampleProperties, PUBLISHING_ENABLED:'true', ...properties};
   let released = false;
   const sheet = {
     getLastRow: () => grid.length,
@@ -130,4 +131,13 @@ test('trigger uses default or configured interval', () => {
 });
 test('setup rejects a non-channel destination', () => {
   const f = fixture([],{chatType:'group'}); assert.throws(f.setup,/Cannot verify/);
+});
+
+test('example configuration is safe and valid without real credentials', () => {
+  assert.equal(exampleProperties.PUBLISHING_ENABLED, 'false');
+  assert.ok(Object.values(exampleProperties).every(value => typeof value === 'string'));
+  const f = fixture([approved()], {properties: exampleProperties});
+  f.setup(); f.run();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.grid[1][3], 'APPROVED');
 });

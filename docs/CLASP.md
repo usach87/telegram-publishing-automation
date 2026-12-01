@@ -1,13 +1,13 @@
 # Синхронизация Apps Script через clasp
 
-GitHub main — источник кода; Google Sheets — очередь и история публикаций. Изменения кода в редакторе Apps Script не вносим после привязки.
+GitHub main — источник исходного кода. clasp и GitHub Actions необязательны. Изменения кода в редакторе Apps Script не вносим после привязки.
 
 ## Первичная настройка
-1. В таблице Telegram Publishing Queue открой Расширения → Apps Script. Создай или открой выделенный тестовый проект Telegram Publisher. В Project Settings скопируй Script ID (не ID таблицы). Если проект содержит ценный код, сделай резервную копию перед push.
+1. В собственной таблице очереди открой Расширения → Apps Script. Создай или открой выделенный тестовый проект Telegram Publisher. В Project Settings скопируй Script ID (не ID таблицы). Если проект содержит ценный код, сделай резервную копию перед push.
 2. Включи Apps Script API: https://script.google.com/home/usersettings
 3. В локальной копии репозитория с Node.js 22+ выполни:
    ```bash
-   npm install -g @google/clasp
+   npm install -g @google/clasp@3
    clasp login
    cp .clasp.example.json .clasp.json
    ```

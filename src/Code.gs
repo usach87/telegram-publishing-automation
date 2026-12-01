@@ -1,34 +1,56 @@
-// Telegram Automation — sandbox only.
-const QUEUE_ID = 'REPLACE_WITH_SPREADSHEET_ID';
-const SANDBOX_CHAT_ID = '-1000000000000';
+// Telegram Publishing Automation — configuration via Script Properties.
 const HEADERS = ['id','post_text','source_url','status','created_at','approved_at','scheduled_at','published_at','telegram_message_id','error','approved_text'];
 
-function queueSheet_() {
-  const sheet = SpreadsheetApp.openById(QUEUE_ID).getSheetByName('Posts');
+function queueSheet_(c) {
+  const sheet = SpreadsheetApp.openById(c.spreadsheetId).getSheetByName(c.sheetName);
   if (!sheet || sheet.getRange(1,1,1,HEADERS.length).getValues()[0].join('|') !== HEADERS.join('|')) throw new Error('Unexpected queue schema');
   return sheet;
 }
 function config_() {
   const p = PropertiesService.getScriptProperties();
-  const token = p.getProperty('TELEGRAM_BOT_TOKEN');
-  const chatId = p.getProperty('TELEGRAM_CHAT_ID');
-  if (!token || chatId !== SANDBOX_CHAT_ID) throw new Error('Missing token or incorrect sandbox channel ID');
-  return {token, chatId};
+  const get = key => p.getProperty(key);
+  const required = key => {
+    const value = get(key);
+    if (!value || !value.trim()) throw new Error('Missing Script Property: '+key);
+    return value.trim();
+  };
+  const integer = (key, fallback, min, max) => {
+    const raw = get(key);
+    const value = raw === null ? fallback : (/^\d+$/.test(raw) ? Number(raw) : NaN);
+    if (!Number.isSafeInteger(value) || value < min || value > max) throw new Error('Invalid Script Property: '+key);
+    return value;
+  };
+  const token = required('TELEGRAM_BOT_TOKEN');
+  const chatId = required('TELEGRAM_CHAT_ID');
+  if (!/^-100\d+$/.test(chatId)) throw new Error('Invalid TELEGRAM_CHAT_ID: numeric channel ID required');
+  const spreadsheetId = required('SPREADSHEET_ID');
+  if (!/^[A-Za-z0-9_-]+$/.test(spreadsheetId)) throw new Error('Invalid SPREADSHEET_ID');
+  const sheetName = get('SHEET_NAME') === null ? 'Posts' : required('SHEET_NAME');
+  const pollInterval = integer('POLL_INTERVAL_MINUTES',15,1,30);
+  if (![1,5,10,15,30].includes(pollInterval)) throw new Error('Invalid POLL_INTERVAL_MINUTES: use 1, 5, 10, 15 or 30');
+  const maxPosts = integer('MAX_POSTS_PER_RUN',5,1,100);
+  const maxLength = integer('MAX_MESSAGE_LENGTH',4096,1,4096);
+  const enabled = get('PUBLISHING_ENABLED');
+  if (enabled !== null && enabled !== 'true' && enabled !== 'false') throw new Error('Invalid PUBLISHING_ENABLED: use true or false');
+  return {token, chatId, spreadsheetId, sheetName, pollInterval, maxPosts, maxLength, enabled: enabled === 'true'};
 }
 function checkSetup() {
-  queueSheet_();
   const c = config_();
+  queueSheet_(c);
   let response;
   try { response = UrlFetchApp.fetch('https://api.telegram.org/bot'+c.token+'/getChat', {method:'post',payload:{chat_id:c.chatId},muteHttpExceptions:true}); }
   catch (_) { throw new Error('Telegram connection failed'); }
-  const data = JSON.parse(response.getContentText());
-  if (!data.ok || String(data.result.id) !== c.chatId || data.result.type !== 'channel') throw new Error('Cannot verify sandbox channel');
+  let data;
+  try { data = JSON.parse(response.getContentText()); }
+  catch (_) { throw new Error('Invalid Telegram response'); }
+  if (!data || !data.ok || !data.result || String(data.result.id) !== c.chatId || data.result.type !== 'channel') throw new Error('Cannot verify configured Telegram channel');
   console.log('Setup OK: '+data.result.title);
 }
 function installTrigger() {
+  const c = config_();
   checkSetup();
   stopTrigger();
-  ScriptApp.newTrigger('publishApprovedPosts').timeBased().everyMinutes(5).create();
+  ScriptApp.newTrigger('publishApprovedPosts').timeBased().everyMinutes(c.pollInterval).create();
 }
 function stopTrigger() {
   ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='publishApprovedPosts').forEach(t=>ScriptApp.deleteTrigger(t));
@@ -38,18 +60,20 @@ function publishApprovedPosts() {
   const lock=LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
   try {
-    const c=config_(), sheet=queueSheet_(), last=sheet.getLastRow();
+    const c=config_();
+    if (!c.enabled) return;
+    const sheet=queueSheet_(c), last=sheet.getLastRow();
     if(last<2) return;
     const rows=sheet.getRange(2,1,last-1,HEADERS.length).getValues();
     const counts=new Map();
     for(const row of rows) if(row[0]) counts.set(String(row[0]),(counts.get(String(row[0]))||0)+1);
     let sent=0;
-    for(let i=0;i<rows.length && sent<5;i++) {
+    for(let i=0;i<rows.length && sent<c.maxPosts;i++) {
       const n=i+2;
       const [id,draft,url,status,created,approved,scheduled,published,messageId,error,text]=rows[i];
       if(status!=='APPROVED') continue;
       const fail=(state,reason)=>{sheet.getRange(n,10).setValue(reason);sheet.getRange(n,4).setValue(state);SpreadsheetApp.flush();};
-      if(!id || counts.get(String(id))!==1 || published || messageId || !Number.isFinite(time_(approved)) || time_(approved)>Date.now() || typeof text!=='string' || !text.trim() || text!==draft || text.length>4096 || sheet.getRange(n,11).getFormula()) {fail('ERROR','Invalid approval, duplicate ID, changed text, existing delivery or invalid text');continue;}
+      if(!id || counts.get(String(id))!==1 || published || messageId || !Number.isFinite(time_(approved)) || time_(approved)>Date.now() || typeof text!=='string' || !text.trim() || text!==draft || text.length>c.maxLength || sheet.getRange(n,11).getFormula()) {fail('ERROR','Invalid approval, duplicate ID, changed text, existing delivery or invalid text');continue;}
       if(scheduled!=='' && !Number.isFinite(time_(scheduled))) {fail('ERROR','Invalid scheduled_at; use ISO 8601 with timezone');continue;}
       if(scheduled!=='' && time_(scheduled)>Date.now()) continue;
       // Re-read immediately before claiming; never sort or edit the queue while publishing.
@@ -61,10 +85,10 @@ function publishApprovedPosts() {
         response=UrlFetchApp.fetch('https://api.telegram.org/bot'+c.token+'/sendMessage',{method:'post',contentType:'application/json',payload:JSON.stringify({chat_id:c.chatId,text:text}),muteHttpExceptions:true});
         data=JSON.parse(response.getContentText());
       } catch (_) {fail('UNCERTAIN','Delivery unknown; check Telegram manually. Do not retry automatically.');continue;}
-      if(data.ok===true && data.result && data.result.message_id && String(data.result.chat.id)===c.chatId) {
+      if(data && data.ok===true && data.result && data.result.message_id && data.result.chat && String(data.result.chat.id)===c.chatId) {
         sheet.getRange(n,8,1,3).setValues([[new Date().toISOString(),String(data.result.message_id),'']]);
         SpreadsheetApp.flush();sheet.getRange(n,4).setValue('PUBLISHED');SpreadsheetApp.flush();
-      } else if(data.ok===false && response.getResponseCode()>=400 && response.getResponseCode()<500) {
+      } else if(data && data.ok===false && response.getResponseCode()>=400 && response.getResponseCode()<500) {
         fail('ERROR','Telegram rejected request; HTTP '+response.getResponseCode());
       } else {fail('UNCERTAIN','Unexpected Telegram response; reconcile manually.');}
     }

@@ -120,7 +120,7 @@ test('custom limits are enforced', () => {
   assert.equal(g.calls.length,0); assert.equal(g.grid[1][3],'ERROR');
 });
 test('invalid configuration is rejected', () => {
-  for (const [key,value] of Object.entries({POLL_INTERVAL_MINUTES:'7',MAX_POSTS_PER_RUN:'0',MAX_MESSAGE_LENGTH:'4097',PUBLISHING_ENABLED:'yes',SHEET_NAME:''})) {
+  for (const [key,value] of Object.entries({POLL_INTERVAL_MINUTES:'7',MAX_POSTS_PER_RUN:'0',MAX_MESSAGE_LENGTH:'4097',PUBLISHING_ENABLED:'yes',BOLD_TITLE:'yes',SHEET_NAME:''})) {
     const f = fixture([approved()],{properties:{[key]:value}}); assert.throws(f.run,new RegExp(key)); assert.equal(f.calls.length,0);
   }
 });
@@ -148,4 +148,40 @@ test('missing approval fields report exact reasons before sending', () => {
 });
 test('five minute interval uses native time trigger', () => {
   const f = fixture([],{properties:{POLL_INTERVAL_MINUTES:'5'}}); f.install(); assert.deepEqual(f.triggers,[{handler:'publishApprovedPosts',minutes:5}]);
+});
+
+test('BOLD_TITLE=true formats first line without changing the approved message', () => {
+  const text = '🚀 Заголовок: R&D <API> ** _ [x]\n\nТекст https://example.com/a_b';
+  const f = fixture([approved({post_text:text,approved_text:text})],{properties:{BOLD_TITLE:'true'}});
+  f.run();
+  assert.equal(f.grid[1][3],'PUBLISHED');
+  const payload = f.calls[0].payload;
+  assert.equal(payload.text,text);
+  assert.deepEqual(payload.entities,[{type:'bold',offset:0,length:text.split('\n')[0].length}]);
+  assert.equal(payload.parse_mode,undefined);
+  assert.equal(f.grid[1][1],text);
+  assert.equal(f.grid[1][10],text);
+});
+test('bold title uses UTF-16 offset and excludes surrounding whitespace and CRLF', () => {
+  const text = '  🚀 AI  \r\n\r\nBody';
+  const f = fixture([approved({post_text:text,approved_text:text})],{properties:{BOLD_TITLE:'true'}});
+  f.run();
+  assert.deepEqual(f.calls[0].payload.entities,[{type:'bold',offset:2,length:5}]);
+  assert.equal(f.calls[0].payload.text,text);
+});
+test('BOLD_TITLE=false or absent preserves plain text', () => {
+  for (const value of ['false',null]) {
+    const f = fixture([approved()],{properties:{BOLD_TITLE:value}});
+    f.run(); assert.equal(f.calls[0].payload.entities,undefined);
+  }
+});
+test('empty first line does not create an invalid bold entity', () => {
+  const text='  \nBody';
+  const f = fixture([approved({post_text:text,approved_text:text})],{properties:{BOLD_TITLE:'true'}});
+  f.run(); assert.equal(f.calls[0].payload.entities,undefined);
+  assert.equal(f.calls[0].payload.text,text);
+});
+test('single-line message supports bold title', () => {
+  const f = fixture([approved()],{properties:{BOLD_TITLE:'true'}});
+  f.run(); assert.deepEqual(f.calls[0].payload.entities,[{type:'bold',offset:0,length:12}]);
 });

@@ -11,9 +11,12 @@ const approved = (overrides = {}) => {
   for (const [column, value] of Object.entries(overrides)) row[headers.indexOf(column)] = value;
   return row;
 };
-function fixture(input, { outcome = 'success', locked = false, invalidChannel = false, formula = '' } = {}) {
+function fixture(input, { outcome = 'success', locked = false, properties = {}, formula = '', chatType = 'channel' } = {}) {
   const grid = [headers.slice(), ...input.map(r => r.slice())];
   const calls = [];
+  const triggers = [];
+  const opened = [];
+  const config = {TELEGRAM_BOT_TOKEN:'fake-token', TELEGRAM_CHAT_ID:'-1001234567890', SPREADSHEET_ID:'fake-sheet', PUBLISHING_ENABLED:'true', ...properties};
   let released = false;
   const sheet = {
     getLastRow: () => grid.length,
@@ -29,10 +32,12 @@ function fixture(input, { outcome = 'success', locked = false, invalidChannel = 
   };
   const context = vm.createContext({
     console: { log() {} },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: key => key === 'TELEGRAM_BOT_TOKEN' ? 'fake-token' : key === 'TELEGRAM_CHAT_ID' ? (invalidChannel ? '-1' : vm.runInContext('SANDBOX_CHAT_ID', context)) : null }) },
-    SpreadsheetApp: { openById: () => ({ getSheetByName: () => sheet }), flush() {} },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: key => config[key] ?? null }) },
+    SpreadsheetApp: { openById: id => ({ getSheetByName: name => { opened.push([id,name]); return sheet; } }), flush() {} },
+    ScriptApp: { getProjectTriggers: () => [], newTrigger: handler => ({ timeBased: () => ({ everyMinutes: minutes => ({ create: () => triggers.push({handler,minutes}) }) }) }) },
     LockService: { getScriptLock: () => ({ tryLock: () => !locked, releaseLock: () => { released = true; } }) },
     UrlFetchApp: { fetch(url, options) {
+      if (url.endsWith('/getChat')) return {getContentText: () => JSON.stringify({ok:true,result:{id:config.TELEGRAM_CHAT_ID,type:chatType,title:'Test channel'}})};
       const payload = JSON.parse(options.payload);
       calls.push({ payload, statusAtSend: grid.find(r => r[3] === 'PUBLISHING')?.[3] });
       if (outcome === 'network') throw Error('network');
@@ -41,14 +46,14 @@ function fixture(input, { outcome = 'success', locked = false, invalidChannel = 
     } }
   });
   vm.runInContext(source, context);
-  return { grid, calls, run: () => vm.runInContext('publishApprovedPosts()', context), released: () => released };
+  return { grid, calls, triggers, opened, setup: () => vm.runInContext('checkSetup()', context), install: () => vm.runInContext('installTrigger()', context), run: () => vm.runInContext('publishApprovedPosts()', context), released: () => released };
 }
 
 test('draft and already published posts are ignored', () => {
   const f = fixture([approved({status:'DRAFT'}), approved({id:'post-2',status:'PUBLISHED'})]);
   f.run(); assert.equal(f.calls.length, 0); assert.equal(f.grid[1][3], 'DRAFT');
 });
-test('approved post is sent exactly once across successive runs', () => {
+test('approved post is not resent after a successful recorded delivery', () => {
   const f = fixture([approved()]); f.run(); f.run();
   assert.equal(f.calls.length, 1); assert.equal(f.calls[0].statusAtSend, 'PUBLISHING');
   assert.equal(f.calls[0].payload.text, 'Example post');
@@ -86,10 +91,43 @@ test('Telegram rejection is recorded as ERROR', () => {
 test('locked execution does not send', () => {
   const f = fixture([approved()],{locked:true}); f.run(); assert.equal(f.calls.length,0);
 });
-test('incorrect sandbox channel fails closed', () => {
-  const f = fixture([approved()],{invalidChannel:true}); assert.throws(f.run,/incorrect sandbox/); assert.equal(f.calls.length,0);
+test('invalid channel ID fails closed', () => {
+  const f = fixture([approved()],{properties:{TELEGRAM_CHAT_ID:'-1'}}); assert.throws(f.run,/Invalid TELEGRAM_CHAT_ID/); assert.equal(f.calls.length,0);
 });
 test('at most five sends per run', () => {
   const f = fixture(Array.from({length:6},(_,i)=>approved({id:'post-'+i}))); f.run();
   assert.equal(f.calls.length,5); assert.equal(f.grid[6][3],'APPROVED');
+});
+
+test('publishing is disabled by default', () => {
+  const f = fixture([approved()],{properties:{PUBLISHING_ENABLED:null}}); f.run();
+  assert.equal(f.calls.length,0); assert.equal(f.grid[1][3],'APPROVED');
+});
+test('missing required properties fail closed', () => {
+  for (const key of ['SPREADSHEET_ID','TELEGRAM_BOT_TOKEN','TELEGRAM_CHAT_ID']) {
+    const f = fixture([approved()],{properties:{[key]:null}}); assert.throws(f.run,new RegExp(key)); assert.equal(f.calls.length,0);
+  }
+});
+test('custom queue and destination are used', () => {
+  const f = fixture([approved()],{properties:{SPREADSHEET_ID:'another-sheet',SHEET_NAME:'Queue',TELEGRAM_CHAT_ID:'-1009999999999'}}); f.run();
+  assert.deepEqual(f.opened,[['another-sheet','Queue']]); assert.equal(f.calls[0].payload.chat_id,'-1009999999999');
+});
+test('custom limits are enforced', () => {
+  const f = fixture([approved(),approved({id:'post-2'})],{properties:{MAX_POSTS_PER_RUN:'1'}}); f.run();
+  assert.equal(f.calls.length,1);
+  const g = fixture([approved()],{properties:{MAX_MESSAGE_LENGTH:'3'}}); g.run();
+  assert.equal(g.calls.length,0); assert.equal(g.grid[1][3],'ERROR');
+});
+test('invalid configuration is rejected', () => {
+  for (const [key,value] of Object.entries({POLL_INTERVAL_MINUTES:'7',MAX_POSTS_PER_RUN:'0',MAX_MESSAGE_LENGTH:'4097',PUBLISHING_ENABLED:'yes',SHEET_NAME:''})) {
+    const f = fixture([approved()],{properties:{[key]:value}}); assert.throws(f.run,new RegExp(key)); assert.equal(f.calls.length,0);
+  }
+});
+test('trigger uses default or configured interval', () => {
+  for (const [properties,minutes] of [[{},15],[{POLL_INTERVAL_MINUTES:'30'},30]]) {
+    const f = fixture([],{properties}); f.install(); assert.equal(f.triggers[0].minutes,minutes);
+  }
+});
+test('setup rejects a non-channel destination', () => {
+  const f = fixture([],{chatType:'group'}); assert.throws(f.setup,/Cannot verify/);
 });

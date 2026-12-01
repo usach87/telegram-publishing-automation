@@ -19,6 +19,8 @@ function fixture(input, { outcome = 'success', locked = false, properties = {}, 
   const opened = [];
   const config = {...exampleProperties, PUBLISHING_ENABLED:'true', ...properties};
   let released = false;
+  let now = Date.parse('2026-12-01T12:00:00Z');
+  class TestDate extends Date { static now() { return now; } }
   const sheet = {
     getLastRow: () => grid.length,
     getRange(row, col, height = 1, width = 1) {
@@ -32,8 +34,8 @@ function fixture(input, { outcome = 'success', locked = false, properties = {}, 
     }
   };
   const context = vm.createContext({
-    console: { log() {} },
-    PropertiesService: { getScriptProperties: () => ({ getProperty: key => config[key] ?? null }) },
+    console: { log() {} }, Date: TestDate,
+    PropertiesService: { getScriptProperties: () => ({ getProperty: key => config[key] ?? null, setProperty: (key,value) => { config[key]=value; } }) },
     SpreadsheetApp: { openById: id => ({ getSheetByName: name => { opened.push([id,name]); return sheet; } }), flush() {} },
     ScriptApp: { getProjectTriggers: () => [], newTrigger: handler => ({ timeBased: () => ({ everyMinutes: minutes => ({ create: () => triggers.push({handler,minutes}) }) }) }) },
     LockService: { getScriptLock: () => ({ tryLock: () => !locked, releaseLock: () => { released = true; } }) },
@@ -47,7 +49,7 @@ function fixture(input, { outcome = 'success', locked = false, properties = {}, 
     } }
   });
   vm.runInContext(source, context);
-  return { grid, calls, triggers, opened, setup: () => vm.runInContext('checkSetup()', context), install: () => vm.runInContext('installTrigger()', context), run: () => vm.runInContext('publishApprovedPosts()', context), released: () => released };
+  return { grid, calls, triggers, opened, setup: () => vm.runInContext('checkSetup()', context), install: () => vm.runInContext('installTrigger()', context), run: () => vm.runInContext('publishApprovedPosts()', context), tick: () => vm.runInContext('publishApprovedPostsTwoMinuteTimer()', context), advance: ms => { now += ms; }, released: () => released };
 }
 
 test('draft and already published posts are ignored', () => {
@@ -74,6 +76,7 @@ for (const [name, overrides] of [
 ]) test(name + ' is rejected', () => {
   const f = fixture([approved(overrides)]); f.run();
   assert.equal(f.calls.length, 0); assert.equal(f.grid[1][3], 'ERROR');
+  assert.ok(f.grid[1][9]);
 });
 test('duplicate IDs are rejected', () => {
   const f = fixture([approved(),approved()]); f.run(); assert.equal(f.calls.length,0);
@@ -140,4 +143,14 @@ test('example configuration is safe and valid without real credentials', () => {
   f.setup(); f.run();
   assert.equal(f.calls.length, 0);
   assert.equal(f.grid[1][3], 'APPROVED');
+});
+
+test('missing approval fields report exact reasons before sending', () => {
+  const f = fixture([approved({approved_at:'',approved_text:''})]); f.run();
+  assert.equal(f.calls.length,0); assert.match(f.grid[1][9],/Missing approved_at/); assert.match(f.grid[1][9],/Missing or empty approved_text/);
+});
+test('two minute interval installs a minute trigger with a gated handler', () => {
+  const f = fixture([approved(),approved({id:'post-2'})],{properties:{POLL_INTERVAL_MINUTES:'2',MAX_POSTS_PER_RUN:'1'}});
+  f.install(); assert.deepEqual(f.triggers,[{handler:'publishApprovedPostsTwoMinuteTimer',minutes:1}]);
+  f.tick(); f.advance(60000); f.tick(); assert.equal(f.calls.length,1); f.advance(60000); f.tick(); assert.equal(f.calls.length,2);
 });

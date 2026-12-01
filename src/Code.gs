@@ -27,7 +27,7 @@ function config_() {
   if (!/^[A-Za-z0-9_-]+$/.test(spreadsheetId)) throw new Error('Invalid SPREADSHEET_ID');
   const sheetName = get('SHEET_NAME') === null ? 'Posts' : required('SHEET_NAME');
   const pollInterval = integer('POLL_INTERVAL_MINUTES',15,1,30);
-  if (![1,2,5,10,15,30].includes(pollInterval)) throw new Error('Invalid POLL_INTERVAL_MINUTES: use 1, 2, 5, 10, 15 or 30');
+  if (![1,5,10,15,30].includes(pollInterval)) throw new Error('Invalid POLL_INTERVAL_MINUTES: use 1, 5, 10, 15 or 30');
   const maxPosts = integer('MAX_POSTS_PER_RUN',5,1,100);
   const maxLength = integer('MAX_MESSAGE_LENGTH',4096,1,4096);
   const enabled = get('PUBLISHING_ENABLED');
@@ -50,26 +50,18 @@ function installTrigger() {
   const c = config_();
   checkSetup();
   stopTrigger();
-  const handler = c.pollInterval === 2 ? 'publishApprovedPostsTwoMinuteTimer' : 'publishApprovedPosts';
-  ScriptApp.newTrigger(handler).timeBased().everyMinutes(c.pollInterval === 2 ? 1 : c.pollInterval).create();
+  ScriptApp.newTrigger('publishApprovedPosts').timeBased().everyMinutes(c.pollInterval).create();
 }
 function stopTrigger() {
-  ScriptApp.getProjectTriggers().filter(t=>['publishApprovedPosts','publishApprovedPostsTwoMinuteTimer'].includes(t.getHandlerFunction())).forEach(t=>ScriptApp.deleteTrigger(t));
+  ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='publishApprovedPosts').forEach(t=>ScriptApp.deleteTrigger(t));
 }
 function time_(v) { return v instanceof Date ? v.getTime() : (typeof v === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(v) ? Date.parse(v) : NaN); }
-// Apps Script has no native 2-minute recurring trigger. Gate minute ticks by 2-minute UTC slots.
-function publishApprovedPostsTwoMinuteTimer() { publishApprovedPosts(true); }
-function publishApprovedPosts(twoMinuteTimer) {
+function publishApprovedPosts() {
   const lock=LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
   try {
     const c=config_();
     if (!c.enabled) return;
-    if (twoMinuteTimer === true) {
-      const p=PropertiesService.getScriptProperties(), slot=String(Math.floor(Date.now()/120000));
-      if (p.getProperty('LAST_TWO_MINUTE_SLOT')===slot) return;
-      p.setProperty('LAST_TWO_MINUTE_SLOT',slot);
-    }
     const sheet=queueSheet_(c), last=sheet.getLastRow();
     if(last<2) return;
     const rows=sheet.getRange(2,1,last-1,HEADERS.length).getValues();

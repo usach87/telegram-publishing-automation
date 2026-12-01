@@ -13,6 +13,8 @@
 
 ## Script Properties
 
+Полный пример: [script-properties.example.json](../script-properties.example.json). Все значения — строки. Перенесите параметры вручную в Project Settings → Script Properties, заменив три обязательных фиктивных значения своими. Apps Script не читает этот JSON напрямую. Не сохраняйте реальные секреты в репозитории. Локальные тесты используют пример и моки Google/Telegram API; прямой запуск Code.gs через Node.js не поддерживается.
+
 | Параметр | По умолчанию | Ограничения |
 |---|---|---|
 | TELEGRAM_BOT_TOKEN | Обязательный | Токен бота |

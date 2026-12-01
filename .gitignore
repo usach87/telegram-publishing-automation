@@ -5,3 +5,14 @@
 node_modules/
 script-properties.json
 script-properties.local.json
+
+# Local configuration / credentials
+.clasp.local.json
+.clasprc*.json
+.clasp.json.*
+script-properties.*.local.json
+credentials.json
+credentials.local.json
+client_secret*.json
+*.pem
+*.key

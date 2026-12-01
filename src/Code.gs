@@ -27,7 +27,7 @@ function config_() {
   if (!/^[A-Za-z0-9_-]+$/.test(spreadsheetId)) throw new Error('Invalid SPREADSHEET_ID');
   const sheetName = get('SHEET_NAME') === null ? 'Posts' : required('SHEET_NAME');
   const pollInterval = integer('POLL_INTERVAL_MINUTES',15,1,30);
-  if (![1,5,10,15,30].includes(pollInterval)) throw new Error('Invalid POLL_INTERVAL_MINUTES: use 1, 5, 10, 15 or 30');
+  if (![1,2,5,10,15,30].includes(pollInterval)) throw new Error('Invalid POLL_INTERVAL_MINUTES: use 1, 2, 5, 10, 15 or 30');
   const maxPosts = integer('MAX_POSTS_PER_RUN',5,1,100);
   const maxLength = integer('MAX_MESSAGE_LENGTH',4096,1,4096);
   const enabled = get('PUBLISHING_ENABLED');
@@ -50,18 +50,26 @@ function installTrigger() {
   const c = config_();
   checkSetup();
   stopTrigger();
-  ScriptApp.newTrigger('publishApprovedPosts').timeBased().everyMinutes(c.pollInterval).create();
+  const handler = c.pollInterval === 2 ? 'publishApprovedPostsTwoMinuteTimer' : 'publishApprovedPosts';
+  ScriptApp.newTrigger(handler).timeBased().everyMinutes(c.pollInterval === 2 ? 1 : c.pollInterval).create();
 }
 function stopTrigger() {
-  ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='publishApprovedPosts').forEach(t=>ScriptApp.deleteTrigger(t));
+  ScriptApp.getProjectTriggers().filter(t=>['publishApprovedPosts','publishApprovedPostsTwoMinuteTimer'].includes(t.getHandlerFunction())).forEach(t=>ScriptApp.deleteTrigger(t));
 }
 function time_(v) { return v instanceof Date ? v.getTime() : (typeof v === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(v) ? Date.parse(v) : NaN); }
-function publishApprovedPosts() {
+// Apps Script has no native 2-minute recurring trigger. Gate minute ticks by 2-minute UTC slots.
+function publishApprovedPostsTwoMinuteTimer() { publishApprovedPosts(true); }
+function publishApprovedPosts(twoMinuteTimer) {
   const lock=LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
   try {
     const c=config_();
     if (!c.enabled) return;
+    if (twoMinuteTimer === true) {
+      const p=PropertiesService.getScriptProperties(), slot=String(Math.floor(Date.now()/120000));
+      if (p.getProperty('LAST_TWO_MINUTE_SLOT')===slot) return;
+      p.setProperty('LAST_TWO_MINUTE_SLOT',slot);
+    }
     const sheet=queueSheet_(c), last=sheet.getLastRow();
     if(last<2) return;
     const rows=sheet.getRange(2,1,last-1,HEADERS.length).getValues();
@@ -73,7 +81,21 @@ function publishApprovedPosts() {
       const [id,draft,url,status,created,approved,scheduled,published,messageId,error,text]=rows[i];
       if(status!=='APPROVED') continue;
       const fail=(state,reason)=>{sheet.getRange(n,10).setValue(reason);sheet.getRange(n,4).setValue(state);SpreadsheetApp.flush();};
-      if(!id || counts.get(String(id))!==1 || published || messageId || !Number.isFinite(time_(approved)) || time_(approved)>Date.now() || typeof text!=='string' || !text.trim() || text!==draft || text.length>c.maxLength || sheet.getRange(n,11).getFormula()) {fail('ERROR','Invalid approval, duplicate ID, changed text, existing delivery or invalid text');continue;}
+      const reasons=[];
+      if(!id) reasons.push('Missing id');
+      else if(counts.get(String(id))!==1) reasons.push('Duplicate id');
+      if(published || messageId) reasons.push('Existing delivery metadata');
+      if(approved==='') reasons.push('Missing approved_at');
+      else if(!Number.isFinite(time_(approved))) reasons.push('Invalid approved_at; use ISO 8601 with timezone');
+      else if(time_(approved)>Date.now()) reasons.push('approved_at is in the future');
+      if(typeof text!=='string' || !text.trim()) reasons.push('Missing or empty approved_text');
+      else {
+        if(text!==draft) reasons.push('approved_text differs from post_text');
+        if(text.length>c.maxLength) reasons.push('approved_text exceeds MAX_MESSAGE_LENGTH');
+      }
+      if(sheet.getRange(n,11).getFormula()) reasons.push('Formula in approved_text');
+      if(sheet.getRange(n,2).getFormula()) reasons.push('Formula in post_text');
+      if(reasons.length) {fail('ERROR',reasons.join('; '));continue;}
       if(scheduled!=='' && !Number.isFinite(time_(scheduled))) {fail('ERROR','Invalid scheduled_at; use ISO 8601 with timezone');continue;}
       if(scheduled!=='' && time_(scheduled)>Date.now()) continue;
       // Re-read immediately before claiming; never sort or edit the queue while publishing.

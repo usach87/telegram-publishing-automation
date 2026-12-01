@@ -32,7 +32,9 @@ function config_() {
   const maxLength = integer('MAX_MESSAGE_LENGTH',4096,1,4096);
   const enabled = get('PUBLISHING_ENABLED');
   if (enabled !== null && enabled !== 'true' && enabled !== 'false') throw new Error('Invalid PUBLISHING_ENABLED: use true or false');
-  return {token, chatId, spreadsheetId, sheetName, pollInterval, maxPosts, maxLength, enabled: enabled === 'true'};
+  const boldTitle = get('BOLD_TITLE');
+  if (boldTitle !== null && boldTitle !== 'true' && boldTitle !== 'false') throw new Error('Invalid BOLD_TITLE: use true or false');
+  return {token, chatId, spreadsheetId, sheetName, pollInterval, maxPosts, maxLength, enabled: enabled === 'true', boldTitle: boldTitle === 'true'};
 }
 function checkSetup() {
   const c = config_();
@@ -56,6 +58,19 @@ function stopTrigger() {
   ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='publishApprovedPosts').forEach(t=>ScriptApp.deleteTrigger(t));
 }
 function time_(v) { return v instanceof Date ? v.getTime() : (typeof v === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(v) ? Date.parse(v) : NaN); }
+// Telegram entity offsets and JavaScript string lengths use UTF-16 code units.
+function messagePayload_(c, text) {
+  const payload = {chat_id:c.chatId,text};
+  if (c.boldTitle) {
+    const firstLine = text.split(/\r\n|\n|\r/,1)[0];
+    const title = firstLine.trim();
+    if (title) {
+      const offset = firstLine.length - firstLine.trimStart().length;
+      payload.entities = [{type:'bold',offset,length:title.length}];
+    }
+  }
+  return payload;
+}
 function publishApprovedPosts() {
   const lock=LockService.getScriptLock();
   if (!lock.tryLock(1000)) return;
@@ -96,7 +111,7 @@ function publishApprovedPosts() {
       sent++;
       let response,data;
       try {
-        response=UrlFetchApp.fetch('https://api.telegram.org/bot'+c.token+'/sendMessage',{method:'post',contentType:'application/json',payload:JSON.stringify({chat_id:c.chatId,text:text}),muteHttpExceptions:true});
+        response=UrlFetchApp.fetch('https://api.telegram.org/bot'+c.token+'/sendMessage',{method:'post',contentType:'application/json',payload:JSON.stringify(messagePayload_(c,text)),muteHttpExceptions:true});
         data=JSON.parse(response.getContentText());
       } catch (_) {fail('UNCERTAIN','Delivery unknown; check Telegram manually. Do not retry automatically.');continue;}
       if(data && data.ok===true && data.result && data.result.message_id && data.result.chat && String(data.result.chat.id)===c.chatId) {

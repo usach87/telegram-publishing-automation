@@ -13,7 +13,7 @@ GitHub main — источник исходного кода. clasp и GitHub Ac
    ```
 4. Замени REPLACE_WITH_SCRIPT_ID в .clasp.json на Script ID тестового проекта, оставь rootDir: src.
 5. Выполни clasp show-file-status и проверь, что отправляются только Code.gs и appsscript.json. clasp push полностью заменяет исходники целевого проекта. Для первичной установки в проверенный пустой тестовый проект выполни clasp push и подтверди замену, если запрошено. Не используй clasp pull поверх репозитория.
-6. В Apps Script добавь Script Properties из AUTOMATION.md, выполни checkSetup, затем installTrigger. Web app deployment не требуется.
+6. В Apps Script добавь Script Properties из AUTOMATION.md, выполни checkSetup, после проверки установи PUBLISHING_ENABLED=true, затем installTrigger. Web app deployment не требуется.
 
 ## GitHub Actions
 Первоначально только ручной запуск workflow Sync Apps Script из ветки main. После успешного теста можно отдельно включить автоматический запуск на push. Workflow не устанавливает триггеры и не отправляет сообщения напрямую, но изменение кода влияет на уже установленные триггеры.

@@ -34,7 +34,9 @@ function config_() {
   if (enabled !== null && enabled !== 'true' && enabled !== 'false') throw new Error('Invalid PUBLISHING_ENABLED: use true or false');
   const boldTitle = get('BOLD_TITLE');
   if (boldTitle !== null && boldTitle !== 'true' && boldTitle !== 'false') throw new Error('Invalid BOLD_TITLE: use true or false');
-  return {token, chatId, spreadsheetId, sheetName, pollInterval, maxPosts, maxLength, enabled: enabled === 'true', boldTitle: boldTitle === 'true'};
+  const sourceLinkLabel = (get('SOURCE_LINK_LABEL') || '').trim();
+  if (sourceLinkLabel.length > 80 || /[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(sourceLinkLabel)) throw new Error('Invalid SOURCE_LINK_LABEL: use a single line of up to 80 UTF-16 units');
+  return {token, chatId, spreadsheetId, sheetName, pollInterval, maxPosts, maxLength, enabled: enabled === 'true', boldTitle: boldTitle === 'true', sourceLinkLabel};
 }
 function checkSetup() {
   const c = config_();
@@ -59,16 +61,33 @@ function stopTrigger() {
 }
 function time_(v) { return v instanceof Date ? v.getTime() : (typeof v === 'string' && /(?:Z|[+-]\d\d:\d\d)$/.test(v) ? Date.parse(v) : NaN); }
 // Telegram entity offsets and JavaScript string lengths use UTF-16 code units.
-function messagePayload_(c, text) {
+function messagePayload_(c, text, sourceUrl) {
   const payload = {chat_id:c.chatId,text};
+  const entities = [];
+  // Only compact the exact, unique, standalone URL already present in approved text.
+  // source_url is metadata, never authority to inject a new link target.
+  if (c.sourceLinkLabel && typeof sourceUrl === 'string' && /^https?:\/\/[A-Za-z0-9.-]+(?::\d+)?(?:[/?#][^\s<>\\\x00-\x1f\x7f-\x9f]*)?$/.test(sourceUrl)) {
+    const offset = text.indexOf(sourceUrl);
+    const end = offset + sourceUrl.length;
+    const firstBreak = text.search(/[\r\n]/);
+    if (firstBreak !== -1 && offset > firstBreak && text.indexOf(sourceUrl, offset+1) === -1 &&
+        /\s/.test(text.charAt(offset-1)) && (end === text.length || /\s/.test(text.charAt(end)))) {
+      const rendered = text.slice(0,offset) + c.sourceLinkLabel + text.slice(end);
+      if (rendered.length <= c.maxLength) {
+        payload.text = rendered;
+        entities.push({type:'text_link',offset,length:c.sourceLinkLabel.length,url:sourceUrl});
+      }
+    }
+  }
   if (c.boldTitle) {
     const firstLine = text.split(/\r\n|\n|\r/,1)[0];
     const title = firstLine.trim();
     if (title) {
       const offset = firstLine.length - firstLine.trimStart().length;
-      payload.entities = [{type:'bold',offset,length:title.length}];
+      entities.unshift({type:'bold',offset,length:title.length});
     }
   }
+  if (entities.length) payload.entities = entities;
   return payload;
 }
 function publishApprovedPosts() {
@@ -111,7 +130,7 @@ function publishApprovedPosts() {
       sent++;
       let response,data;
       try {
-        response=UrlFetchApp.fetch('https://api.telegram.org/bot'+c.token+'/sendMessage',{method:'post',contentType:'application/json',payload:JSON.stringify(messagePayload_(c,text)),muteHttpExceptions:true});
+        response=UrlFetchApp.fetch('https://api.telegram.org/bot'+c.token+'/sendMessage',{method:'post',contentType:'application/json',payload:JSON.stringify(messagePayload_(c,text,url)),muteHttpExceptions:true});
         data=JSON.parse(response.getContentText());
       } catch (_) {fail('UNCERTAIN','Delivery unknown; check Telegram manually. Do not retry automatically.');continue;}
       if(data && data.ok===true && data.result && data.result.message_id && data.result.chat && String(data.result.chat.id)===c.chatId) {

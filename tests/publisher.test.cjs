@@ -185,3 +185,67 @@ test('single-line message supports bold title', () => {
   const f = fixture([approved()],{properties:{BOLD_TITLE:'true'}});
   f.run(); assert.deepEqual(f.calls[0].payload.entities,[{type:'bold',offset:0,length:12}]);
 });
+
+test('SOURCE_LINK_LABEL compacts approved URL and preserves bold title and UTF-16 offsets', () => {
+  const url = 'https://example.com/article?q=one&v=two';
+  const text = '  🚀 Заголовок  \r\n\r\nПример 🧪 & <x>\n\nИсточник: Blog (EN) — '+url+'\n#AI';
+  const label = 'читать оригинал 🔗';
+  const f = fixture([approved({post_text:text,approved_text:text,source_url:url})],{properties:{BOLD_TITLE:'true',SOURCE_LINK_LABEL:label}});
+  f.run(); f.run();
+  const payload=f.calls[0].payload;
+  assert.equal(f.calls.length,1);
+  assert.equal(payload.text,text.replace(url,label));
+  assert.deepEqual(payload.entities,[
+    {type:'bold',offset:2,length:'🚀 Заголовок'.length},
+    {type:'text_link',offset:text.indexOf(url),length:label.length,url}
+  ]);
+  assert.equal(payload.text.slice(payload.entities[1].offset,payload.entities[1].offset+payload.entities[1].length),label);
+  assert.equal(payload.parse_mode,undefined);
+  assert.equal(f.grid[1][1],text);
+  assert.equal(f.grid[1][10],text);
+  assert.equal(f.grid[1][3],'PUBLISHED');
+});
+test('SOURCE_LINK_LABEL absent or empty leaves approved URL unchanged', () => {
+  const url='https://example.com/article';
+  const text='Title\nSource: '+url;
+  for (const label of [null,'','   ']) {
+    const f=fixture([approved({post_text:text,approved_text:text,source_url:url})],{properties:{SOURCE_LINK_LABEL:label}});
+    f.run(); assert.equal(f.calls[0].payload.text,text); assert.equal(f.calls[0].payload.entities,undefined);
+  }
+});
+test('compact link uses no URL that was not approved or is ambiguous', () => {
+  const url='https://example.com/article';
+  for (const [sourceUrl,text] of [
+    ['', 'Title\nSource: '+url],
+    ['https://evil.example/other','Title\nSource: '+url],
+    [url,'Title\nSource: '+url+'/child'],
+    [url,'Title\nSource: '+url+'?other=1'],
+    [url,'Title\nSource: ('+url+')'],
+    [url,'Title\n'+url+'\nSource: '+url],
+    [url,'Title '+url],
+    ['javascript:alert(1)','Title\nSource: javascript:alert(1)'],
+    ['https://example.com@evil.example/a','Title\nSource: https://example.com@evil.example/a'],
+    ['https://example.com/a b','Title\nSource: https://example.com/a b']
+  ]) {
+    const f=fixture([approved({post_text:text,approved_text:text,source_url:sourceUrl})],{properties:{SOURCE_LINK_LABEL:'Read more'}});
+    f.run(); const payload=f.calls[0].payload; assert.equal(payload.text,text); assert.equal(payload.entities,undefined);
+  }
+});
+test('compact link works without bold title', () => {
+  const url='https://example.com/a';
+  const text='Title\nSource: '+url;
+  const f=fixture([approved({post_text:text,approved_text:text,source_url:url})],{properties:{SOURCE_LINK_LABEL:'Read more',BOLD_TITLE:'false'}});
+  f.run(); assert.deepEqual(f.calls[0].payload.entities,[{type:'text_link',offset:text.indexOf(url),length:9,url}]);
+});
+test('oversized rendered message falls back to original approved URL', () => {
+  const url='https://x.co';
+  const text='Title\nSource: '+url;
+  const f=fixture([approved({post_text:text,approved_text:text,source_url:url})],{properties:{SOURCE_LINK_LABEL:'x'.repeat(80),MAX_MESSAGE_LENGTH:String(text.length)}});
+  f.run(); assert.equal(f.calls[0].payload.text,text); assert.equal(f.calls[0].payload.entities,undefined);
+});
+test('invalid SOURCE_LINK_LABEL is rejected before sending', () => {
+  for(const label of ['Read\nmore','x'.repeat(81),'a\u2028b']) {
+    const f=fixture([approved()],{properties:{SOURCE_LINK_LABEL:label}});
+    assert.throws(f.run,/Invalid SOURCE_LINK_LABEL/); assert.equal(f.calls.length,0);
+  }
+});
